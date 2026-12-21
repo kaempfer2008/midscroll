@@ -937,6 +937,11 @@ async def pump(path, dev, states, tasks, focus, our_paths, notifier):
                     _accumulate(st, ev)
                     ui.write(ev.type, ev.code, ev.value)
                     continue
+                if st.pending and TOGGLE_MODE:
+                    # Toggle mode, still within the click-vs-hold window:
+                    # keep the pointer moving normally until autoscroll starts.
+                    ui.write(ev.type, ev.code, ev.value)
+                    continue
                 if st.pending or st.active:
                     # Hold-drag: swallow cursor motion so the pointer stays
                     # anchored at the press point. Scroll events then keep
