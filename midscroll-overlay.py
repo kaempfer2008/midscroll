@@ -365,9 +365,9 @@ if WAYLAND:
         cr.line_to(10, 19)
         cr.line_to(17, 18.5)
         cr.close_path()
-        cr.set_source_rgba(1, 1, 1, 0.72)
+        cr.set_source_rgba(1, 1, 1, 1.0)
         cr.fill_preserve()
-        cr.set_source_rgba(0, 0, 0, 0.85)
+        cr.set_source_rgba(0, 0, 0, 1.0)
         cr.set_line_width(1.5)
         cr.stroke()
 
