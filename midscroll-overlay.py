@@ -462,6 +462,13 @@ if WAYLAND:
             self.fixed.put(self.badge, 0, 0)
             self.fixed.put(self.ghost, 0, 0)
             self.win.set_child(self.fixed)
+            self.badge.set_visible(False)
+            self.ghost.set_visible(False)
+            # Keep the surface mapped for the whole session (transparent,
+            # click-through) and only toggle its children: mapping/unmapping
+            # a window on every scroll makes KWin play its window-open
+            # animation, which delays the icon by ~150 ms.
+            self.win.set_visible(True)
 
             css = Gtk.CssProvider()
             css.load_from_string(CSS)
@@ -596,7 +603,8 @@ if WAYLAND:
             else:
                 self._show_real_cursor()
             if not active:
-                self.win.set_visible(False)
+                self.badge.set_visible(False)
+                self.ghost.set_visible(False)
                 self.anchor = None
                 self.offset = (0, 0)
                 self.ghost_kind = "all"
@@ -642,7 +650,7 @@ if WAYLAND:
                 return
             self._anchor_at(int(mx.group(1)), int(my.group(1)))
             self._layout()
-            self.win.set_visible(True)
+            self.ghost.set_visible(self.ghost_visible)
             self._make_click_through()
 
         def _anchor_at(self, x, y):
