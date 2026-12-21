@@ -835,6 +835,14 @@ def _toggle_key(ev, st, ui, focus):
         # click doesn't also land in whatever is under the cursor.
         if ev.value == 1:
             log.debug("toggle scroll stopped")
+            if code == e.BTN_LEFT and SNAP_CURSOR_ON_RELEASE:
+                # Left-click stop: leave the pointer where the hand went
+                # (the ghost position). Middle-click stop keeps it at the
+                # anchor.
+                sx = int(st.dx * GHOST_SCALE)
+                sy = int(st.dy * GHOST_SCALE)
+                if sx or sy:
+                    _snap_cursor(ui, sx, sy)
             st.reset()
             st.eat_release = code
         return True
