@@ -81,6 +81,21 @@ MAX_OFFSET = 100000  # ignore an implausible position line
 CURSOR_DIRS = ("~/.local/share/icons", "~/.icons", "/usr/share/icons",
                "/usr/local/share/icons", "/usr/share/pixmaps")
 CURSOR_NAMES = ("default", "left_ptr", "arrow", "top_left_arrow")
+# Directional cursors Chromium shows during middle-click autoscroll
+# (blink MiddleClickAutoscrollCursor / ui/base/cursor/cursor_factory.cc),
+# each FreeDesktop name with a fallback for themes that lack it.
+PAN_CURSOR_NAMES = {
+    "all": ("all-scroll", "fleur"),
+    "n": ("n-resize", "top_side"),
+    "s": ("s-resize", "bottom_side"),
+    "e": ("e-resize", "right_side"),
+    "w": ("w-resize", "left_side"),
+    "ne": ("ne-resize", "top_right_corner"),
+    "nw": ("nw-resize", "top_left_corner"),
+    "se": ("se-resize", "bottom_right_corner"),
+    "sw": ("sw-resize", "bottom_left_corner"),
+}
+PAN_DEADZONE_PX = 15.0  # same per-axis dead zone as Chromium's autoscroll
 DEFAULT_CURSOR_SIZE = 24
 XCURSOR_IMAGE = 0xfffd0002  # chunk type for an image, in an Xcursor file
 MAX_CURSOR_PX = 256         # sanity bound on an image we will map
@@ -128,8 +143,17 @@ def cursor_size():
     return DEFAULT_CURSOR_SIZE
 
 
-def find_cursor_file(theme, seen=None):
-    """Path to a theme's pointer cursor, following Inherits= if needed."""
+def pan_cursor_kind(dx, dy):
+    """Directional cursor name key for a drag offset (Chromium-style)."""
+    vert = "n" if dy < -PAN_DEADZONE_PX else (
+        "s" if dy > PAN_DEADZONE_PX else "")
+    horz = "e" if dx > PAN_DEADZONE_PX else (
+        "w" if dx < -PAN_DEADZONE_PX else "")
+    return (vert + horz) or "all"
+
+
+def find_cursor_file(theme, names=CURSOR_NAMES, seen=None):
+    """Path to a cursor by name list, following Inherits= if needed."""
     seen = seen if seen is not None else set()
     if not theme or theme in seen or len(seen) > 8:
         return None
@@ -137,7 +161,7 @@ def find_cursor_file(theme, seen=None):
     inherits = []
     for directory in CURSOR_DIRS:
         base = os.path.join(os.path.expanduser(directory), theme)
-        for name in CURSOR_NAMES:
+        for name in names:
             path = os.path.join(base, "cursors", name)
             if os.path.isfile(path):
                 return path
@@ -151,7 +175,7 @@ def find_cursor_file(theme, seen=None):
         except OSError:
             pass
     for parent in inherits:
-        path = find_cursor_file(parent, seen)
+        path = find_cursor_file(parent, names, seen)
         if path:
             return path
     return None
@@ -252,28 +276,27 @@ def report_focus(sock, stop):
 
 
 if WAYLAND:
-    def load_theme_cursor():
-        """Your own pointer image as (surface, xhot, yhot), or None.
+    def load_cursor(names):
+        """(surface, xhot, yhot) for the first matching name in the theme.
 
-        The ghost should look like the cursor you already have, so it is
-        read straight out of the active Xcursor theme - the same file the
-        compositor draws from - rather than approximated.
+        Read straight out of the active Xcursor theme - the same file the
+        compositor draws from - so the overlay shows the real cursor icon
+        the user picked, not a drawing of it.
         """
-        path = find_cursor_file(cursor_theme_name())
+        path = find_cursor_file(cursor_theme_name(), names)
         if not path:
             return None
         image = read_xcursor(path, cursor_size())
         if not image:
-            log.warning("could not read the cursor theme at %s; drawing a "
-                        "plain arrow instead", path)
+            log.warning("could not read cursor %s", path)
             return None
         pixels, width, height, xhot, yhot = image
         stride = cairo.ImageSurface.format_stride_for_width(
             cairo.FORMAT_ARGB32, width)
         surface = cairo.ImageSurface.create_for_data(
             bytearray(pixels), cairo.FORMAT_ARGB32, width, height, stride)
-        log.info("ghost cursor: %s (%dx%d, hotspot %d,%d)",
-                 path, width, height, xhot, yhot)
+        log.info("cursor %s: %s (%dx%d, hotspot %d,%d)",
+                 names[0], path, width, height, xhot, yhot)
         return surface, xhot, yhot
 
     def draw_fallback_ghost(cr, width, height):
@@ -294,18 +317,20 @@ if WAYLAND:
         cr.set_line_width(1.5)
         cr.stroke()
 
-    def make_ghost_drawer(cursor):
-        """Draw function for the ghost: your own pointer if we have it."""
+    def make_cursor_drawer(cursor, alpha=1.0, fallback=False):
+        """Draw function for a theme cursor image (or a plain arrow)."""
         def draw(_area, cr, width, height, *_data):
             if cursor is None:
-                draw_fallback_ghost(cr, width, height)
+                if fallback:
+                    draw_fallback_ghost(cr, width, height)
                 return
             cr.set_source_surface(cursor[0], 0, 0)
-            # Slightly see-through: it is a copy of your cursor, and it
-            # should be readable as one rather than mistaken for the real
-            # pointer, which is parked back at the badge.
-            cr.paint_with_alpha(GHOST_ALPHA)
+            if alpha < 1.0:
+                cr.paint_with_alpha(alpha)
+            else:
+                cr.paint()
         return draw
+
 
     class Overlay:
         """The badge and ghost cursor, on one click-through surface."""
@@ -324,19 +349,14 @@ if WAYLAND:
                          LayerShell.Edge.LEFT, LayerShell.Edge.RIGHT):
                 LayerShell.set_anchor(self.win, edge, True)
 
-            icon = Gtk.Image.new_from_file(ICON_PATH)
-            icon.set_pixel_size(ICON_PX)
-            icon.set_halign(Gtk.Align.CENTER)
-            icon.set_valign(Gtk.Align.CENTER)
-            icon.set_hexpand(True)
-            icon.set_vexpand(True)
-            self.badge = Gtk.Box()
-            self.badge.add_css_class("badge")
-            self.badge.set_size_request(BADGE_PX, BADGE_PX)
-            self.badge.append(icon)
+            self.badge = Gtk.DrawingArea()
             self.ghost = Gtk.DrawingArea()
-            self.cursor = None
+            self.cursors = {}
             self.cursor_signature = None
+            self.badge_kind = "all"
+            self.ghost_kind = "all"
+            self.badge_hotspot = (BADGE_PX // 2, BADGE_PX // 2)
+            self.ghost_hotspot = (0, 0)
             self.ghost_visible = True
             self.fixed = Gtk.Fixed()
             self.fixed.put(self.badge, 0, 0)
@@ -375,22 +395,44 @@ if WAYLAND:
                     stat_result.st_mtime_ns if stat_result else None,
                     stat_result.st_size if stat_result else None)
 
+        def _cursor_for(self, kind):
+            if kind not in self.cursors:
+                self.cursors[kind] = load_cursor(PAN_CURSOR_NAMES[kind])
+            return self.cursors[kind]
+
+        def _apply_kind(self, area, kind, alpha, fallback):
+            cursor = self._cursor_for(kind)
+            if cursor is None:
+                if fallback:
+                    size, hotspot = (GHOST_W, GHOST_H), (1, 1)
+                else:
+                    size = (BADGE_PX, BADGE_PX)
+                    hotspot = (BADGE_PX // 2, BADGE_PX // 2)
+                area.set_size_request(*size)
+            else:
+                hotspot = (cursor[1], cursor[2])
+                area.set_size_request(cursor[0].get_width(),
+                                      cursor[0].get_height())
+            area.set_draw_func(make_cursor_drawer(cursor, alpha, fallback))
+            return hotspot
+
+        def _apply_badge(self):
+            self.badge_hotspot = self._apply_kind(self.badge, self.badge_kind,
+                                                  1.0, False)
+
+        def _apply_ghost(self):
+            self.ghost_hotspot = self._apply_kind(self.ghost, self.ghost_kind,
+                                                  GHOST_ALPHA, True)
+
         def _refresh_cursor(self):
-            """Reload the ghost when the compositor's cursor settings change."""
+            """Reload cursors when the compositor's cursor settings change."""
             signature = self._cursor_signature()
             if signature == self.cursor_signature:
                 return
-            cursor = load_theme_cursor()
             self.cursor_signature = signature
-            self.cursor = cursor
-            if cursor is None:
-                self.hotspot = (1, 1)
-                self.ghost.set_size_request(GHOST_W, GHOST_H)
-            else:
-                self.hotspot = (cursor[1], cursor[2])
-                self.ghost.set_size_request(cursor[0].get_width(),
-                                            cursor[0].get_height())
-            self.ghost.set_draw_func(make_ghost_drawer(cursor))
+            self.cursors = {}
+            self._apply_badge()
+            self._apply_ghost()
 
         def _make_click_through(self, *_):
             surface = self.win.get_surface()
@@ -427,6 +469,7 @@ if WAYLAND:
                 self.win.set_visible(False)
                 self.anchor = None
                 self.offset = (0, 0)
+                self.ghost_kind = "all"
                 return
             self._refresh_cursor()
             # The pointer is pinned for the whole drag, so one query does.
@@ -444,6 +487,10 @@ if WAYLAND:
             """Where the ghost is, relative to the anchor."""
             self.note_line()
             self.offset = (dx, dy)
+            kind = pan_cursor_kind(dx, dy)
+            if kind != self.ghost_kind:
+                self.ghost_kind = kind
+                self._apply_ghost()
             if self.active and self.anchor is not None:
                 self._layout()
 
@@ -505,10 +552,10 @@ if WAYLAND:
                     and self.geo.y <= ay < self.geo.y + self.geo.height))
             # Place the image by its hotspot, the way the compositor
             # places the real one, so the ghost points at the same pixel.
-            self.fixed.move(self.badge, bx - BADGE_PX // 2,
-                            by - BADGE_PX // 2)
-            self.fixed.move(self.ghost, gx - self.hotspot[0],
-                            gy - self.hotspot[1])
+            self.fixed.move(self.badge, bx - self.badge_hotspot[0],
+                            by - self.badge_hotspot[1])
+            self.fixed.move(self.ghost, gx - self.ghost_hotspot[0],
+                            gy - self.ghost_hotspot[1])
 
 
 def overflow_uid():
