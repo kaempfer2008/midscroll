@@ -161,6 +161,51 @@ def write_kwin_cursor_theme(name):
     _emit_cursor_changed()
 
 
+_x11_display = None
+
+
+def x11_hide_cursor(hide):
+    """Hide/show the X11 (XWayland) cursor, e.g. in Steam, via XFixes.
+
+    KWin's cursor-theme swap only reaches Wayland cursor shapes; X11 apps
+    like Steam are served by Xwayland, which draws its own cursor from the
+    X11 cursor theme. XFixesHideCursor hides it until we show it again -
+    the connection must stay open for as long as it is hidden.
+    """
+    global _x11_display
+    try:
+        import ctypes
+        x11 = ctypes.CDLL("libX11.so.6")
+        xf = ctypes.CDLL("libXfixes.so.3")
+        x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+        x11.XOpenDisplay.restype = ctypes.c_void_p
+        x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+        x11.XDefaultRootWindow.restype = ctypes.c_ulong
+        x11.XFlush.argtypes = [ctypes.c_void_p]
+        x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+        for fn in (xf.XFixesHideCursor, xf.XFixesShowCursor):
+            fn.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        if hide:
+            if _x11_display is None:
+                if not os.environ.get("DISPLAY"):
+                    return
+                _x11_display = x11.XOpenDisplay(None)
+            if not _x11_display:
+                _x11_display = None
+                return
+            root = x11.XDefaultRootWindow(_x11_display)
+            xf.XFixesHideCursor(_x11_display, root)
+            x11.XFlush(_x11_display)
+        elif _x11_display is not None:
+            root = x11.XDefaultRootWindow(_x11_display)
+            xf.XFixesShowCursor(_x11_display, root)
+            x11.XFlush(_x11_display)
+            x11.XCloseDisplay(_x11_display)
+            _x11_display = None
+    except Exception:
+        log.debug("X11 cursor hide/show failed", exc_info=True)
+
+
 def recover_leaked_blank_theme():
     """Put the user's cursor theme back after a crashed session."""
     if kde_input_setting("cursorTheme") != BLANK_THEME:
@@ -526,6 +571,8 @@ if WAYLAND:
                 self.cursor_hidden = True
             except OSError:
                 log.warning("could not hide the real cursor")
+                return
+            x11_hide_cursor(True)
 
         def _show_real_cursor(self):
             if not self.cursor_hidden:
@@ -536,6 +583,7 @@ if WAYLAND:
             except OSError:
                 pass
             self.cursor_hidden = False
+            x11_hide_cursor(False)
 
         def set_active(self, active):
             self.note_line()
