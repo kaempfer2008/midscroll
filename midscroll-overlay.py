@@ -71,8 +71,6 @@ ICON_PX = 24        # icon size inside the badge
 GHOST_W = 22        # fallback cursor size, when the theme can't be read
 GHOST_H = 34
 GHOST_ALPHA = 1.0   # draw cursor copies fully opaque, like the real one
-SPAWN_IN_MS = 140.0   # fly-in animation duration of the badge
-SPAWN_OUT_MS = 120.0  # fly-out animation duration
 FOCUS_POLL_SEC = 1.0
 STALE_SEC = 5.0     # take the overlay down if the daemon stops talking
 MAX_OFFSET = 100000  # ignore an implausible position line
@@ -460,10 +458,6 @@ if WAYLAND:
             self.badge_hotspot = (BADGE_PX // 2, BADGE_PX // 2)
             self.ghost_hotspot = (0, 0)
             self.ghost_visible = True
-            self.badge_anim = {"scale": 1.0, "alpha": 1.0}
-            self._anim_dir = None
-            self._anim_t0 = 0.0
-            self._anim_timer = None
             self.fixed = Gtk.Fixed()
             self.fixed.put(self.badge, 0, 0)
             self.fixed.put(self.ghost, 0, 0)
@@ -513,20 +507,7 @@ if WAYLAND:
                 self.cursors[kind] = load_cursor(PAN_CURSOR_NAMES[kind])
             return self.cursors[kind]
 
-        def _make_animated_drawer(self, cursor, alpha, fallback, anim):
-            def draw(area, cr, width, height, *_data):
-                if cursor is None:
-                    if fallback:
-                        draw_fallback_ghost(cr, width, height)
-                    return
-                cr.translate(width / 2, height / 2)
-                cr.scale(anim.get("scale", 1.0), anim.get("scale", 1.0))
-                cr.translate(-width / 2, -height / 2)
-                cr.set_source_surface(cursor[0], 0, 0)
-                cr.paint_with_alpha(alpha * anim.get("alpha", 1.0))
-            return draw
-
-        def _apply_kind(self, area, kind, alpha, fallback, anim=None):
+        def _apply_kind(self, area, kind, alpha, fallback):
             cursor = self._cursor_for(kind)
             if cursor is None:
                 if fallback:
@@ -539,17 +520,12 @@ if WAYLAND:
                 hotspot = (cursor[1], cursor[2])
                 area.set_size_request(cursor[0].get_width(),
                                       cursor[0].get_height())
-            if anim is None:
-                area.set_draw_func(make_cursor_drawer(cursor, alpha, fallback))
-            else:
-                area.set_draw_func(self._make_animated_drawer(
-                    cursor, alpha, fallback, anim))
+            area.set_draw_func(make_cursor_drawer(cursor, alpha, fallback))
             return hotspot
 
         def _apply_badge(self):
             self.badge_hotspot = self._apply_kind(self.badge, self.badge_kind,
-                                                  1.0, False,
-                                                  anim=self.badge_anim)
+                                                  1.0, False)
 
         def _apply_ghost(self):
             self.ghost_hotspot = self._apply_kind(self.ghost, self.ghost_kind,
@@ -616,36 +592,6 @@ if WAYLAND:
             self.cursor_hidden = False
             x11_hide_cursor(False)
 
-        def _start_anim(self, direction):
-            self._anim_dir = direction
-            self._anim_t0 = time.monotonic()
-            if self._anim_timer is None:
-                self._anim_timer = GLib.timeout_add(16, self._anim_tick)
-
-        def _anim_tick(self):
-            now = time.monotonic()
-            dur = (SPAWN_IN_MS if self._anim_dir == "in"
-                   else SPAWN_OUT_MS) / 1000.0
-            p = 1.0 if dur <= 0 else min(1.0, (now - self._anim_t0) / dur)
-            if self._anim_dir == "in":
-                e = 1.0 - (1.0 - p) ** 3        # ease-out
-                self.badge_anim["scale"] = 0.75 + 0.25 * e
-                self.badge_anim["alpha"] = e
-            else:
-                e = p                            # ease-in
-                self.badge_anim["scale"] = 1.0 - 0.25 * e
-                self.badge_anim["alpha"] = 1.0 - e
-            self.badge.queue_draw()
-            if p >= 1.0:
-                self._anim_timer = None
-                if self._anim_dir == "out":
-                    self.badge.set_visible(False)
-                    self.ghost.set_visible(False)
-                    self.badge_anim["scale"] = 1.0
-                    self.badge_anim["alpha"] = 1.0
-                return False
-            return True
-
         def set_active(self, active):
             self.note_line()
             if active == self.active:
@@ -657,11 +603,8 @@ if WAYLAND:
             else:
                 self._show_real_cursor()
             if not active:
+                self.badge.set_visible(False)
                 self.ghost.set_visible(False)
-                if SPAWN_OUT_MS > 0 and self.badge.get_visible():
-                    self._start_anim("out")
-                else:
-                    self.badge.set_visible(False)
                 self.anchor = None
                 self.offset = (0, 0)
                 self.ghost_kind = "all"
@@ -709,11 +652,6 @@ if WAYLAND:
             self._layout()
             self.ghost.set_visible(self.ghost_visible)
             self._make_click_through()
-            if SPAWN_IN_MS > 0:
-                self.badge_anim["scale"] = 0.75
-                self.badge_anim["alpha"] = 0.0
-                self._start_anim("in")
-            self.badge.queue_draw()
 
         def _anchor_at(self, x, y):
             self.anchor = (x, y)
