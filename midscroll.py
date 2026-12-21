@@ -695,6 +695,15 @@ def tick(st, dt, focus):
         st.pending = False
         st.active = True
         log.debug("scroll started")
+    if (TOGGLE_MODE and st.pending and st.middle_down_at is not None
+            and time.monotonic() - st.middle_down_at
+            >= TOGGLE_HOLD_MS / 1000.0):
+        # Held long enough: enter scroll mode right away, while the button
+        # is still down, so the icon appears as the "you are scrolling now"
+        # cue.
+        st.pending = False
+        st.toggled = True
+        log.debug("toggle scroll started by hold")
     if not st.scrolling:
         return
     ui = st.ui
