@@ -666,9 +666,10 @@ async def ticker(states, notifier, focus):
             notifier.heartbeat()
         if GHOST_CURSOR and now - last_ghost >= 1.0 / GHOST_HZ:
             last_ghost = now
-            # Only an anchored drag has a ghost: in toggle mode the real
-            # cursor moves, so there is nothing to stand in for it.
-            dragging = [s for s in states.values() if s.active]
+            # A ghost is drawn for any anchored scroll (hold-drag or
+            # toggle-mode autoscroll): the real pointer stays at the anchor,
+            # the ghost follows the hand.
+            dragging = [s for s in states.values() if s.scrolling]
             # One overlay cannot faithfully represent two independent
             # anchored pointers, so hide the ghost rather than showing the
             # wrong device's position.
@@ -931,11 +932,12 @@ async def pump(path, dev, states, tasks, focus, our_paths, notifier):
                         continue
                     st.release_frozen_until = 0.0
                 if st.toggled:
-                    # Toggle mode: track distance from the origin but let the
-                    # motion through, so the cursor follows the hand like
-                    # Windows autoscroll.
+                    # Toggle mode: keep the pointer anchored where the icon
+                    # appeared, like Windows autoscroll - motion only drives
+                    # the scroll speed, and the ghost cursor follows the hand.
                     _accumulate(st, ev)
-                    ui.write(ev.type, ev.code, ev.value)
+                    notifier.ghost(True)
+                    notifier.pos(st.dx * GHOST_SCALE, st.dy * GHOST_SCALE)
                     continue
                 if st.pending and TOGGLE_MODE:
                     # Toggle mode, still within the click-vs-hold window:
