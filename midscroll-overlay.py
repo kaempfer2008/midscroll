@@ -96,6 +96,7 @@ PAN_CURSOR_NAMES = {
     "sw": ("sw-resize", "bottom_left_corner"),
 }
 PAN_DEADZONE_PX = 15.0  # same per-axis dead zone as Chromium's autoscroll
+PAN_DIAGONAL_RATIO = 0.5  # minor/major axis ratio needed for diagonal
 DEFAULT_CURSOR_SIZE = 24
 XCURSOR_IMAGE = 0xfffd0002  # chunk type for an image, in an Xcursor file
 MAX_CURSOR_PX = 256         # sanity bound on an image we will map
@@ -126,9 +127,54 @@ def kde_input_setting(key, fallback=None):
     return fallback
 
 
+# Frozen on first use: while autoscroll runs, KWin's cursor theme is
+# swapped to the blank one below, and our own cursor images must keep
+# coming from the real theme.
+_CURSOR_THEME = None
+
+
 def cursor_theme_name():
-    return (os.environ.get("XCURSOR_THEME")
-            or kde_input_setting("cursorTheme", "default"))
+    global _CURSOR_THEME
+    if _CURSOR_THEME is None:
+        _CURSOR_THEME = (os.environ.get("XCURSOR_THEME")
+                         or kde_input_setting("cursorTheme", "default"))
+    return _CURSOR_THEME
+
+
+# A theme whose every cursor is a 1x1 transparent image; swapping KWin to
+# it while the badge is on screen hides the real pointer underneath.
+BLANK_THEME = "midscroll-blank"
+THEME_STATE = os.path.expanduser(
+    "~/.cache/midscroll/real-cursor-theme")
+
+
+def _emit_cursor_changed():
+    subprocess.run(["busctl", "--user", "emit", "/KGlobalSettings",
+                    "org.kde.KGlobalSettings", "notifyChange", "ii", "5", "0"],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def write_kwin_cursor_theme(name):
+    subprocess.run(["kwriteconfig6", "--file", "kcminputrc",
+                    "--group", "Mouse", "--key", "cursorTheme", name],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    _emit_cursor_changed()
+
+
+def recover_leaked_blank_theme():
+    """Put the user's cursor theme back after a crashed session."""
+    if kde_input_setting("cursorTheme") != BLANK_THEME:
+        return
+    try:
+        with open(THEME_STATE) as f:
+            real = f.read().strip()
+    except OSError:
+        real = "breeze_cursors"
+    write_kwin_cursor_theme(real or "breeze_cursors")
+    try:
+        os.unlink(THEME_STATE)
+    except OSError:
+        pass
 
 
 def cursor_size():
@@ -144,12 +190,20 @@ def cursor_size():
 
 
 def pan_cursor_kind(dx, dy):
-    """Directional cursor name key for a drag offset (Chromium-style)."""
-    vert = "n" if dy < -PAN_DEADZONE_PX else (
-        "s" if dy > PAN_DEADZONE_PX else "")
-    horz = "e" if dx > PAN_DEADZONE_PX else (
-        "w" if dx < -PAN_DEADZONE_PX else "")
-    return (vert + horz) or "all"
+    """Directional cursor key for a drag offset (Chromium-style).
+
+    Diagonal arrows only when the minor axis is a fair fraction of the
+    major one: almost all scrolling is straight up/down or left/right.
+    """
+    ax, ay = abs(dx), abs(dy)
+    big, small = (ax, ay) if ax >= ay else (ay, ax)
+    if big <= PAN_DEADZONE_PX:
+        return "all"
+    if small < PAN_DIAGONAL_RATIO * big:
+        if ay >= ax:
+            return "n" if dy < 0 else "s"
+        return "w" if dx < 0 else "e"
+    return ("n" if dy < 0 else "s") + ("w" if dx < 0 else "e")
 
 
 def find_cursor_file(theme, names=CURSOR_NAMES, seen=None):
@@ -353,6 +407,7 @@ if WAYLAND:
             self.ghost = Gtk.DrawingArea()
             self.cursors = {}
             self.cursor_signature = None
+            self.cursor_hidden = False
             self.badge_kind = "all"
             self.ghost_kind = "all"
             self.badge_hotspot = (BADGE_PX // 2, BADGE_PX // 2)
@@ -459,12 +514,39 @@ if WAYLAND:
         def note_line(self):
             self.last_line = time.monotonic()
 
+        def _hide_real_cursor(self):
+            """Swap KWin to the blank cursor theme while the badge is up."""
+            if self.cursor_hidden:
+                return
+            try:
+                os.makedirs(os.path.dirname(THEME_STATE), exist_ok=True)
+                with open(THEME_STATE, "w") as f:
+                    f.write(cursor_theme_name() + "\n")
+                write_kwin_cursor_theme(BLANK_THEME)
+                self.cursor_hidden = True
+            except OSError:
+                log.warning("could not hide the real cursor")
+
+        def _show_real_cursor(self):
+            if not self.cursor_hidden:
+                return
+            write_kwin_cursor_theme(cursor_theme_name())
+            try:
+                os.unlink(THEME_STATE)
+            except OSError:
+                pass
+            self.cursor_hidden = False
+
         def set_active(self, active):
             self.note_line()
             if active == self.active:
                 return
             self.active = active
             self.seq += 1
+            if active:
+                self._hide_real_cursor()
+            else:
+                self._show_real_cursor()
             if not active:
                 self.win.set_visible(False)
                 self.anchor = None
@@ -652,6 +734,7 @@ def main():
         watch_socket(None)
         return
 
+    recover_leaked_blank_theme()
     app = Gtk.Application(application_id="org.midscroll.overlay",
                           flags=Gio.ApplicationFlags.NON_UNIQUE)
 
@@ -662,7 +745,10 @@ def main():
 
     app.connect("activate", activate)
     app.hold()  # stay alive while the badge is hidden
-    app.run()
+    try:
+        app.run()
+    finally:
+        recover_leaked_blank_theme()
 
 
 if __name__ == "__main__":

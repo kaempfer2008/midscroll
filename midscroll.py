@@ -940,9 +940,16 @@ async def pump(path, dev, states, tasks, focus, our_paths, notifier):
                     notifier.pos(st.dx * GHOST_SCALE, st.dy * GHOST_SCALE)
                     continue
                 if st.pending and TOGGLE_MODE:
-                    # Toggle mode, still within the click-vs-hold window:
-                    # keep the pointer moving normally until autoscroll starts.
-                    ui.write(ev.type, ev.code, ev.value)
+                    # Toggle mode, middle button still held: moving beyond the
+                    # dead zone starts scrolling right away, so the hold time
+                    # never has to be guessed. The pointer stays anchored at
+                    # the press point meanwhile.
+                    _accumulate(st, ev)
+                    if (abs(st.dx) > DEADZONE_PX
+                            or abs(st.dy) > DEADZONE_PX):
+                        st.pending = False
+                        st.toggled = True
+                        log.debug("toggle scroll started by motion")
                     continue
                 if st.pending or st.active:
                     # Hold-drag: swallow cursor motion so the pointer stays
