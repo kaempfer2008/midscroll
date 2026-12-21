@@ -25,6 +25,7 @@ systemctl enable --now midscroll.service
 systemctl --global enable midscroll-overlay.service
 
 if [ -n "${SUDO_USER:-}" ]; then
+    runuser -u "$SUDO_USER" -- python3 "$(pwd)/make-blank-theme.py" || true
     uid=$(id -u "$SUDO_USER")
     runuser -u "$SUDO_USER" -- env XDG_RUNTIME_DIR="/run/user/$uid" \
         systemctl --user daemon-reload || true
