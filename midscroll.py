@@ -7,6 +7,7 @@ import os
 import re
 import socket
 import struct
+import subprocess
 import sys
 import time
 
@@ -588,19 +589,60 @@ def _clamp(v):
     return math.copysign(min(abs(v), MAX_DRAG_PX), v)
 
 
-def _snap_cursor(ui, dx, dy):
-    """Replay accumulated drag offset without diagonal acceleration coupling.
+def _pointer_pos():
+    """Current pointer position via kdotool, or None when unavailable."""
+    try:
+        out = subprocess.run(["kdotool", "getmouselocation", "--shell"],
+                             capture_output=True, text=True,
+                             timeout=0.5).stdout
+        mx = re.search(r"x=(-?\d+)", out, re.I)
+        my = re.search(r"y=(-?\d+)", out, re.I)
+        if mx and my:
+            return int(mx.group(1)), int(my.group(1))
+    except Exception:
+        pass
+    return None
 
-    Pointer acceleration can treat a simultaneous X/Y report as a faster
-    diagonal vector than either axis alone. Emit the axes in separate reports
-    so the final position follows the independently tracked ghost offsets.
+
+def _snap_cursor(ui, notifier, dx, dy):
+    """Put the pointer at the ghost position when a drag ends.
+
+    The ghost is drawn at anchor + offset in absolute screen coordinates,
+    so the snap must be absolute too. No absolute warp is available on
+    this KWin (no kdotool mousemove, no portal, no ei socket), and a raw
+    REL replay runs through pointer acceleration, which lands the cursor
+    at a different - often roughly double - distance than the ghost. So
+    close the loop: step halfway to the target, measure where the pointer
+    actually landed, repeat. Acceleration only changes how fast the loop
+    converges, never where it ends up.
     """
-    x, y = int(dx), int(dy)
-    if x:
-        ui.write(e.EV_REL, e.REL_X, x)
+    tx, ty = int(dx), int(dy)
+    if not tx and not ty:
+        return
+    cur0 = _pointer_pos()
+    if cur0 is not None:
+        tx, ty = cur0[0] + tx, cur0[1] + ty
+    for _ in range(24):
+        cur = _pointer_pos()
+        if cur is None:
+            break
+        ex, ey = tx - cur[0], ty - cur[1]
+        if abs(ex) <= 1 and abs(ey) <= 1:
+            return
+        sx = (abs(ex) // 2 or 2) * (1 if ex > 0 else -1) if ex else 0
+        sy = (abs(ey) // 2 or 2) * (1 if ey > 0 else -1) if ey else 0
+        if sx:
+            ui.write(e.EV_REL, e.REL_X, sx)
+        if sy:
+            ui.write(e.EV_REL, e.REL_Y, sy)
         ui.syn()
-    if y:
-        ui.write(e.EV_REL, e.REL_Y, y)
+        time.sleep(0.004)
+    # kdotool gone mid-snap: one raw replay so the cursor at least leaves
+    if _pointer_pos() is None:
+        if tx:
+            ui.write(e.EV_REL, e.REL_X, tx)
+        if ty:
+            ui.write(e.EV_REL, e.REL_Y, ty)
         ui.syn()
 
 
@@ -612,7 +654,7 @@ def _finish_release(st, ui, notifier):
         sy = int(dy * GHOST_SCALE)
         if sx or sy:
             log.info("snap cursor: dx=%g dy=%g", sx, sy)
-            _snap_cursor(ui, sx, sy)
+            _snap_cursor(ui, notifier, sx, sy)
     notifier.ghost(False)
     st.release_frozen_until = time.monotonic() + RELEASE_FREEZE_SEC
     return was_click
@@ -816,7 +858,7 @@ def phys_roundtrips():
         probe.close()
 
 
-def _toggle_key(ev, st, ui, focus):
+def _toggle_key(ev, st, ui, focus, notifier):
     """Handle a mouse-button event in toggle mode.
 
     A quick middle click is replayed natively, preserving browser tab-close
@@ -842,7 +884,7 @@ def _toggle_key(ev, st, ui, focus):
                 sx = int(st.dx * GHOST_SCALE)
                 sy = int(st.dy * GHOST_SCALE)
                 if sx or sy:
-                    _snap_cursor(ui, sx, sy)
+                    _snap_cursor(ui, notifier, sx, sy)
             st.reset()
             st.eat_release = code
         return True
@@ -918,7 +960,7 @@ async def pump(path, dev, states, tasks, focus, our_paths, notifier):
     try:
         async for ev in dev.async_read_loop():
             if TOGGLE_MODE and ev.type == e.EV_KEY and _is_button(ev.code):
-                if _toggle_key(ev, st, ui, focus):
+                if _toggle_key(ev, st, ui, focus, notifier):
                     continue
                 # An unrelated button while idle: fall through and forward it.
             elif ev.type == e.EV_KEY and ev.code == e.BTN_MIDDLE:
