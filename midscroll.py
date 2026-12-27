@@ -551,6 +551,7 @@ class State:
         self.middle_down_at = None  # monotonic time of toggle-mode press
         self.dx = 0.0             # cursor offset from the origin
         self.dy = 0.0
+        self.anchor = None        # pointer position when the drag began
         self.acc_v = 0.0          # fractional hi-res units carried over
         self.acc_h = 0.0
         self.notch_v = 0.0        # hi-res units accumulated toward a notch
@@ -564,11 +565,16 @@ class State:
     def press(self):
         self.reset()
         self.pending = True
+        # Record the anchor now: the pointer is pinned here for the whole
+        # drag, and re-reading it later (kdotool) can return a stale value
+        # that makes the release snap land in the wrong place.
+        self.anchor = _pointer_pos()
 
     def begin_toggle(self):
         """Start toggle-mode autoscroll, anchored at the current point."""
         self.reset()
         self.toggled = True
+        self.anchor = _pointer_pos()
 
     def release(self):
         """Return (was_click, dx, dy).
@@ -604,7 +610,7 @@ def _pointer_pos():
     return None
 
 
-def _snap_cursor(ui, notifier, dx, dy):
+def _snap_cursor(ui, notifier, dx, dy, anchor=None):
     """Put the pointer at the ghost position when a drag ends.
 
     The ghost is drawn at anchor + offset in absolute screen coordinates,
@@ -615,13 +621,22 @@ def _snap_cursor(ui, notifier, dx, dy):
     close the loop: step halfway to the target, measure where the pointer
     actually landed, repeat. Acceleration only changes how fast the loop
     converges, never where it ends up.
+
+    ``anchor`` is the pointer position recorded when the drag began. The
+    target is anchor + offset, computed once from that record; re-reading
+    the current position here (kdotool) can return a stale value and put
+    the target in the wrong place. Falls back to the current position
+    only when no anchor was recorded.
     """
     tx, ty = int(dx), int(dy)
     if not tx and not ty:
         return
-    cur0 = _pointer_pos()
-    if cur0 is not None:
-        tx, ty = cur0[0] + tx, cur0[1] + ty
+    if anchor is not None:
+        tx, ty = anchor[0] + tx, anchor[1] + ty
+    else:
+        cur0 = _pointer_pos()
+        if cur0 is not None:
+            tx, ty = cur0[0] + tx, cur0[1] + ty
     for _ in range(24):
         cur = _pointer_pos()
         if cur is None:
@@ -654,7 +669,7 @@ def _finish_release(st, ui, notifier):
         sy = int(dy * GHOST_SCALE)
         if sx or sy:
             log.info("snap cursor: dx=%g dy=%g", sx, sy)
-            _snap_cursor(ui, notifier, sx, sy)
+            _snap_cursor(ui, notifier, sx, sy, anchor=st.anchor)
     notifier.ghost(False)
     st.release_frozen_until = time.monotonic() + RELEASE_FREEZE_SEC
     return was_click
@@ -884,7 +899,7 @@ def _toggle_key(ev, st, ui, focus, notifier):
                 sx = int(st.dx * GHOST_SCALE)
                 sy = int(st.dy * GHOST_SCALE)
                 if sx or sy:
-                    _snap_cursor(ui, notifier, sx, sy)
+                    _snap_cursor(ui, notifier, sx, sy, anchor=st.anchor)
             st.reset()
             st.eat_release = code
         return True

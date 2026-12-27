@@ -63,11 +63,12 @@ class ToggleBehaviorTests(unittest.TestCase):
         ui = FakeUInput()
         state = m.State(ui)
         focus = SimpleNamespace(blocked=False)
+        notifier = SimpleNamespace()
         with patch.object(
             m.time, "monotonic", side_effect=(press_time, release_time)
-        ):
-            m._toggle_key(self.event(1), state, ui, focus)
-            m._toggle_key(self.event(0), state, ui, focus)
+        ), patch.object(m, "_pointer_pos", return_value=(100, 200)):
+            m._toggle_key(self.event(1), state, ui, focus, notifier)
+            m._toggle_key(self.event(0), state, ui, focus, notifier)
         return state, ui
 
     def test_quick_middle_click_is_replayed_natively(self):
@@ -93,6 +94,27 @@ class ToggleBehaviorTests(unittest.TestCase):
         state, ui = self.run_press(0, 30.0, 30.0)
         self.assertTrue(state.toggled)
         self.assertEqual(ui.events, [])
+
+    def test_begin_toggle_records_anchor(self):
+        m = self.midscroll
+        state = m.State(FakeUInput())
+        with patch.object(m, "_pointer_pos", return_value=(321, 654)):
+            state.begin_toggle()
+        self.assertEqual(state.anchor, (321, 654))
+
+    def test_snap_cursor_uses_recorded_anchor(self):
+        m = self.midscroll
+        ui = FakeUInput()
+        # The recorded anchor is (100, 200); the live position read would
+        # return a different (stale) value. The snap must target
+        # anchor + offset, not live + offset.
+        with patch.object(m, "_pointer_pos", return_value=(999, 999)):
+            m._snap_cursor(ui, SimpleNamespace(), 10, 20, anchor=(100, 200))
+        # First closed-loop step moves halfway from the (stale) live
+        # position toward (110, 220): ex = 110-999 = -889 -> sx = -444,
+        # ey = 220-999 = -779 -> sy = -389.
+        self.assertIn(("write", m.e.EV_REL, m.e.REL_X, -444), ui.events)
+        self.assertIn(("write", m.e.EV_REL, m.e.REL_Y, -389), ui.events)
 
 
 if __name__ == "__main__":

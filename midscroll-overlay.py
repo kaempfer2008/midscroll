@@ -649,18 +649,24 @@ if WAYLAND:
             self.anchor = (x, y)
             self._select_monitor(x, y)
 
-        def _select_monitor(self, x, y):
-            """Select the output containing a global pointer coordinate."""
+        def _monitor_for(self, x, y):
+            """The monitor containing a global coordinate, or None."""
             monitors = Gdk.Display.get_default().get_monitors()
-            self.geo = None
             for i in range(monitors.get_n_items()):
                 mon = monitors.get_item(i)
                 geo = mon.get_geometry()
                 if (geo.x <= x < geo.x + geo.width
                         and geo.y <= y < geo.y + geo.height):
-                    LayerShell.set_monitor(self.win, mon)
-                    self.geo = geo
-                    break
+                    return mon
+            return None
+
+        def _select_monitor(self, x, y):
+            """Select the output containing a global pointer coordinate."""
+            mon = self._monitor_for(x, y)
+            self.geo = None
+            if mon is not None:
+                LayerShell.set_monitor(self.win, mon)
+                self.geo = mon.get_geometry()
 
         def _layout(self):
             if self.anchor is None:
@@ -670,12 +676,22 @@ if WAYLAND:
             if self.geo is not None:
                 if not (self.geo.x <= gx < self.geo.x + self.geo.width
                         and self.geo.y <= gy < self.geo.y + self.geo.height):
+                    # The ghost left this monitor. Only switch if another
+                    # monitor actually contains it; in the gap between
+                    # monitors there is nowhere to draw, so hide the ghost
+                    # and keep the current surface instead of falling back
+                    # to absolute coordinates (which are meaningless for a
+                    # layer-shell surface bound to one monitor).
+                    if self._monitor_for(gx, gy) is None:
+                        self.ghost.set_visible(False)
+                        return
                     self._select_monitor(gx, gy)
             if self.geo is not None:
                 bx, by = ax - self.geo.x, ay - self.geo.y
                 gx, gy = gx - self.geo.x, gy - self.geo.y
             else:
                 bx, by = ax, ay
+            self.ghost.set_visible(True)
             self.badge.set_visible(
                 self.geo is None
                 or (self.geo.x <= ax < self.geo.x + self.geo.width
