@@ -27,7 +27,9 @@ SPEED_MULT = 0.008        # px/sec multiplier, overall speed
 SPEED_EXP = 2.2           # exponent: slow near the press point, fast far
 MAX_PX_PER_SEC = 30000.0  # safety cap on scroll speed
 PX_PER_NOTCH = 55.0       # how many px one wheel notch scrolls in your apps
-MAX_DRAG_PX = 1200.0      # cap on effective drag distance (~screen height)
+MAX_DRAG_PX = 100000.0    # cap on effective drag distance (effectively
+                          # unlimited; the scroll speed is capped by
+                          # MAX_PX_PER_SEC instead)
 TICK_HZ = 90.0            # scroll event rate (higher = smoother)
 NATURAL = False           # True inverts scroll direction
 TOGGLE_MODE = False       # True: click to start/stop instead of hold-and-drag

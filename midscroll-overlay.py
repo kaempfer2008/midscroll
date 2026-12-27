@@ -432,22 +432,40 @@ if WAYLAND:
 
 
     class Overlay:
-        """The badge and ghost cursor, on one click-through surface."""
+        """The badge and ghost cursor, on two click-through surfaces.
 
-        def __init__(self, app):
-            self.win = Gtk.Window(application=app)
-            LayerShell.init_for_window(self.win)
-            LayerShell.set_layer(self.win, LayerShell.Layer.OVERLAY)
-            LayerShell.set_namespace(self.win, "midscroll")
-            LayerShell.set_keyboard_mode(self.win,
-                                         LayerShell.KeyboardMode.NONE)
-            LayerShell.set_exclusive_zone(self.win, -1)
-            # All four edges: the surface covers the monitor, so the ghost
-            # can be drawn anywhere on it. Nothing on it takes input.
+        The badge lives on its own layer-shell surface bound to the
+        anchor's monitor, and the ghost on a second surface bound to the
+        ghost's monitor. A single surface can only sit on one monitor, so
+        keeping both on one surface made the badge vanish whenever the
+        ghost crossed to another monitor - the anchor must stay put.
+        """
+
+        def _make_window(self):
+            win = Gtk.Window(application=self.app)
+            LayerShell.init_for_window(win)
+            LayerShell.set_layer(win, LayerShell.Layer.OVERLAY)
+            LayerShell.set_namespace(win, "midscroll")
+            LayerShell.set_keyboard_mode(win, LayerShell.KeyboardMode.NONE)
+            LayerShell.set_exclusive_zone(win, -1)
+            # All four edges: the surface covers the monitor, so the
+            # drawing can be placed anywhere on it. Nothing on it takes
+            # input.
             for edge in (LayerShell.Edge.TOP, LayerShell.Edge.BOTTOM,
                          LayerShell.Edge.LEFT, LayerShell.Edge.RIGHT):
-                LayerShell.set_anchor(self.win, edge, True)
+                LayerShell.set_anchor(win, edge, True)
+            # The surface is recreated whenever the window is shown again,
+            # and a full-screen surface that took input would swallow every
+            # click in the session, so this is re-applied on every map -
+            # never assumed to have survived from last time.
+            win.connect("realize", self._make_click_through)
+            win.connect("map", self._make_click_through)
+            return win
 
+        def __init__(self, app):
+            self.app = app
+            self.badge_win = self._make_window()
+            self.ghost_win = self._make_window()
             self.badge = Gtk.DrawingArea()
             self.ghost = Gtk.DrawingArea()
             self.cursors = {}
@@ -458,10 +476,12 @@ if WAYLAND:
             self.badge_hotspot = (BADGE_PX // 2, BADGE_PX // 2)
             self.ghost_hotspot = (0, 0)
             self.ghost_visible = True
-            self.fixed = Gtk.Fixed()
-            self.fixed.put(self.badge, 0, 0)
-            self.fixed.put(self.ghost, 0, 0)
-            self.win.set_child(self.fixed)
+            self.badge_fixed = Gtk.Fixed()
+            self.badge_fixed.put(self.badge, 0, 0)
+            self.badge_win.set_child(self.badge_fixed)
+            self.ghost_fixed = Gtk.Fixed()
+            self.ghost_fixed.put(self.ghost, 0, 0)
+            self.ghost_win.set_child(self.ghost_fixed)
 
             css = Gtk.CssProvider()
             css.load_from_string(CSS)
@@ -469,17 +489,12 @@ if WAYLAND:
                 Gdk.Display.get_default(), css,
                 Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 
-            # The surface is recreated whenever the window is shown again,
-            # and a full-screen surface that took input would swallow every
-            # click in the session, so this is re-applied on every map -
-            # never assumed to have survived from last time.
-            self.win.connect("realize", self._make_click_through)
-            self.win.connect("map", self._make_click_through)
             self.active = False
             self.seq = 0        # discards stale position queries
             self.anchor = None  # global anchor position
             self.offset = (0, 0)
-            self.geo = None     # geometry of the monitor we are drawn on
+            self.badge_geo = None  # geometry of the anchor's monitor
+            self.ghost_geo = None  # geometry of the ghost's monitor
             self.last_line = time.monotonic()
             GLib.timeout_add_seconds(1, self._check_stale)
             self._refresh_cursor()
@@ -534,8 +549,8 @@ if WAYLAND:
             self._apply_badge()
             self._apply_ghost()
 
-        def _make_click_through(self, *_):
-            surface = self.win.get_surface()
+        def _make_click_through(self, win, *_):
+            surface = win.get_surface()
             if surface is not None:
                 surface.set_input_region(cairo.Region())
 
@@ -548,7 +563,8 @@ if WAYLAND:
             clicks rather than the rest of the session.
             """
             if self.active:
-                self._make_click_through()
+                self._make_click_through(self.badge_win)
+                self._make_click_through(self.ghost_win)
                 self._refresh_cursor()
                 if time.monotonic() - self.last_line > STALE_SEC:
                     log.warning("no state from midscroll for %.0fs; hiding",
@@ -596,7 +612,8 @@ if WAYLAND:
             else:
                 self._show_real_cursor()
             if not active:
-                self.win.set_visible(False)
+                self.badge_win.set_visible(False)
+                self.ghost_win.set_visible(False)
                 self.anchor = None
                 self.offset = (0, 0)
                 self.ghost_kind = "all"
@@ -642,12 +659,14 @@ if WAYLAND:
                 return
             self._anchor_at(int(mx.group(1)), int(my.group(1)))
             self._layout()
-            self.win.set_visible(True)
-            self._make_click_through()
+            self.badge_win.set_visible(True)
+            self.ghost_win.set_visible(True)
+            self._make_click_through(self.badge_win)
+            self._make_click_through(self.ghost_win)
 
         def _anchor_at(self, x, y):
             self.anchor = (x, y)
-            self._select_monitor(x, y)
+            self._select_badge_monitor(x, y)
 
         def _monitor_for(self, x, y):
             """The monitor containing a global coordinate, or None."""
@@ -660,48 +679,51 @@ if WAYLAND:
                     return mon
             return None
 
-        def _select_monitor(self, x, y):
-            """Select the output containing a global pointer coordinate."""
+        def _select_badge_monitor(self, x, y):
+            """Bind the badge surface to the anchor's monitor, once."""
             mon = self._monitor_for(x, y)
-            self.geo = None
+            self.badge_geo = None
             if mon is not None:
-                LayerShell.set_monitor(self.win, mon)
-                self.geo = mon.get_geometry()
+                LayerShell.set_monitor(self.badge_win, mon)
+                self.badge_geo = mon.get_geometry()
+
+        def _select_ghost_monitor(self, x, y):
+            """Bind the ghost surface to the monitor holding the ghost."""
+            mon = self._monitor_for(x, y)
+            self.ghost_geo = None
+            if mon is not None:
+                LayerShell.set_monitor(self.ghost_win, mon)
+                self.ghost_geo = mon.get_geometry()
 
         def _layout(self):
             if self.anchor is None:
                 return
             ax, ay = self.anchor
             gx, gy = ax + self.offset[0], ay + self.offset[1]
-            if self.geo is not None:
-                if not (self.geo.x <= gx < self.geo.x + self.geo.width
-                        and self.geo.y <= gy < self.geo.y + self.geo.height):
-                    # The ghost left this monitor. Only switch if another
-                    # monitor actually contains it; in the gap between
-                    # monitors there is nowhere to draw, so hide the ghost
-                    # and keep the current surface instead of falling back
-                    # to absolute coordinates (which are meaningless for a
-                    # layer-shell surface bound to one monitor).
-                    if self._monitor_for(gx, gy) is None:
-                        self.ghost.set_visible(False)
-                        return
-                    self._select_monitor(gx, gy)
-            if self.geo is not None:
-                bx, by = ax - self.geo.x, ay - self.geo.y
-                gx, gy = gx - self.geo.x, gy - self.geo.y
+            # The badge never moves: it stays on the anchor's monitor, so
+            # it is drawn whenever the anchor is on a known monitor.
+            if self.badge_geo is not None:
+                self.badge.set_visible(True)
+                self.badge_fixed.move(
+                    self.badge,
+                    ax - self.badge_geo.x - self.badge_hotspot[0],
+                    ay - self.badge_geo.y - self.badge_hotspot[1])
             else:
-                bx, by = ax, ay
-            self.ghost.set_visible(True)
-            self.badge.set_visible(
-                self.geo is None
-                or (self.geo.x <= ax < self.geo.x + self.geo.width
-                    and self.geo.y <= ay < self.geo.y + self.geo.height))
-            # Place the image by its hotspot, the way the compositor
-            # places the real one, so the ghost points at the same pixel.
-            self.fixed.move(self.badge, bx - self.badge_hotspot[0],
-                            by - self.badge_hotspot[1])
-            self.fixed.move(self.ghost, gx - self.ghost_hotspot[0],
-                            gy - self.ghost_hotspot[1])
+                self.badge.set_visible(False)
+            # The ghost follows the hand onto its own monitor. In the gap
+            # between monitors there is nowhere to draw, so hide it and
+            # keep the last surface instead of falling back to absolute
+            # coordinates (meaningless for a monitor-bound surface).
+            if self._monitor_for(gx, gy) is None:
+                self.ghost.set_visible(False)
+                return
+            self._select_ghost_monitor(gx, gy)
+            if self.ghost_geo is not None:
+                self.ghost.set_visible(self.ghost_visible)
+                self.ghost_fixed.move(
+                    self.ghost,
+                    gx - self.ghost_geo.x - self.ghost_hotspot[0],
+                    gy - self.ghost_geo.y - self.ghost_hotspot[1])
 
 
 def overflow_uid():
