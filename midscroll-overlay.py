@@ -355,6 +355,38 @@ def active_window_class():
         return ""
 
 
+def monitor_bounds():
+    """Bounding box of all monitors, or None if the display is unknown."""
+    monitors = Gdk.Display.get_default().get_monitors()
+    rects = []
+    for i in range(monitors.get_n_items()):
+        geo = monitors.get_item(i).get_geometry()
+        rects.append((geo.x, geo.y, geo.x + geo.width, geo.y + geo.height))
+    if not rects:
+        return None
+    return (min(r[0] for r in rects), min(r[1] for r in rects),
+            max(r[2] for r in rects), max(r[3] for r in rects))
+
+
+def report_bounds(sock, stop):
+    """Push the monitor bounding box to the daemon until it dies.
+
+    The daemon runs as root and cannot query the KDE session itself, so
+    the overlay (which can) reports the desktop bounds for the drag
+    clamp. Sent on connect and whenever the layout changes.
+    """
+    last = None
+    while not stop.is_set():
+        bounds = monitor_bounds()
+        if bounds is not None and bounds != last:
+            last = bounds
+            try:
+                sock.sendall(("bounds %d %d %d %d\n" % bounds).encode())
+            except OSError:
+                return
+        stop.wait(5)
+
+
 def report_focus(sock, stop):
     """Push focus changes to the daemon until the connection dies."""
     if not FOCUS_TOOL:
@@ -796,6 +828,8 @@ def watch_socket(overlay):
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
                 s.connect(SOCK_PATH)
                 threading.Thread(target=report_focus, args=(s, stop),
+                                 daemon=True).start()
+                threading.Thread(target=report_bounds, args=(s, stop),
                                  daemon=True).start()
                 for line in s.makefile("r"):
                     if overlay:

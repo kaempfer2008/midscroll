@@ -459,6 +459,16 @@ class Notifier:
                 text = line.decode("utf-8", "replace").strip()
                 if text.startswith("focus "):
                     self.focus.update(client, text[len("focus "):])
+                elif text.startswith("bounds "):
+                    parts = text[len("bounds "):].split()
+                    if len(parts) == 4:
+                        try:
+                            bounds = tuple(int(p) for p in parts)
+                        except ValueError:
+                            bounds = None
+                        if bounds is not None and bounds[0] <= bounds[2] \
+                                and bounds[1] <= bounds[3]:
+                            globals()["_reported_bounds"] = bounds
         except (OSError, ConnectionError, ValueError):
             pass  # ValueError: line over SOCK_LIMIT, drop the peer
         finally:
@@ -597,44 +607,17 @@ def _clamp(v):
     return math.copysign(min(abs(v), MAX_DRAG_PX), v)
 
 
-_bounds_cache = None
-_bounds_cache_at = 0.0
+_reported_bounds = None
 
 
 def _monitor_bounds():
     """Bounding box (min_x, min_y, max_x, max_y) of all enabled monitors.
 
-    The ghost must not leave the desktop area, so the drag is clamped to
-    this box rather than to a square around the anchor. Cached for 30 s;
-    a failed lookup keeps the stale box instead of dropping the wall.
+    Reported by the overlay (it runs as the user and can query Gdk);
+    this daemon runs as root and cannot reach the KDE session, so it
+    never queries the geometry itself. None until the first report.
     """
-    global _bounds_cache, _bounds_cache_at
-    now = time.monotonic()
-    if _bounds_cache is not None and now - _bounds_cache_at < 30.0:
-        return _bounds_cache
-    try:
-        out = subprocess.run(["kscreen-doctor", "-o"], capture_output=True,
-                             text=True, timeout=5).stdout
-    except (OSError, subprocess.TimeoutExpired):
-        return _bounds_cache
-    rects = []
-    enabled = False
-    for raw in out.splitlines():
-        line = re.sub(r"\x1b\[[0-9;]*m", "", raw).strip()
-        if line.startswith("Output:"):
-            enabled = False
-        elif line == "enabled":
-            enabled = True
-        elif enabled and line.startswith("Geometry:"):
-            m = re.match(r"Geometry:\s*(-?\d+),(-?\d+)\s+(\d+)x(\d+)", line)
-            if m:
-                x, y, w, h = map(int, m.groups())
-                rects.append((x, y, x + w, y + h))
-    if rects:
-        _bounds_cache = (min(r[0] for r in rects), min(r[1] for r in rects),
-                         max(r[2] for r in rects), max(r[3] for r in rects))
-        _bounds_cache_at = now
-    return _bounds_cache
+    return _reported_bounds
 
 
 def _clamp_to_monitors(st, value, axis):
