@@ -591,10 +591,66 @@ class State:
 
 
 def _clamp(v):
-    # The cursor is anchored during a drag, so nothing bounds the drag
-    # distance on its own; cap it the way Windows caps the cursor at the
-    # screen edge, so slowing down never needs a huge reverse drag.
+    # Last-resort safety only: the real wall is the monitor bounding box
+    # (_clamp_to_monitors); this just keeps absurd values out if the
+    # geometry lookup fails.
     return math.copysign(min(abs(v), MAX_DRAG_PX), v)
+
+
+_bounds_cache = None
+_bounds_cache_at = 0.0
+
+
+def _monitor_bounds():
+    """Bounding box (min_x, min_y, max_x, max_y) of all enabled monitors.
+
+    The ghost must not leave the desktop area, so the drag is clamped to
+    this box rather than to a square around the anchor. Cached for 30 s;
+    a failed lookup keeps the stale box instead of dropping the wall.
+    """
+    global _bounds_cache, _bounds_cache_at
+    now = time.monotonic()
+    if _bounds_cache is not None and now - _bounds_cache_at < 30.0:
+        return _bounds_cache
+    try:
+        out = subprocess.run(["kscreen-doctor", "-o"], capture_output=True,
+                             text=True, timeout=5).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return _bounds_cache
+    rects = []
+    enabled = False
+    for raw in out.splitlines():
+        line = re.sub(r"\x1b\[[0-9;]*m", "", raw).strip()
+        if line.startswith("Output:"):
+            enabled = False
+        elif line == "enabled":
+            enabled = True
+        elif enabled and line.startswith("Geometry:"):
+            m = re.match(r"Geometry:\s*(-?\d+),(-?\d+)\s+(\d+)x(\d+)", line)
+            if m:
+                x, y, w, h = map(int, m.groups())
+                rects.append((x, y, x + w, y + h))
+    if rects:
+        _bounds_cache = (min(r[0] for r in rects), min(r[1] for r in rects),
+                         max(r[2] for r in rects), max(r[3] for r in rects))
+        _bounds_cache_at = now
+    return _bounds_cache
+
+
+def _clamp_to_monitors(st, value, axis):
+    """Clamp one offset axis so anchor + offset stays on the desktop."""
+    if st.anchor is None:
+        return value
+    bounds = _monitor_bounds()
+    if bounds is None:
+        return value
+    min_x, min_y, max_x, max_y = bounds
+    ax, ay = st.anchor
+    if axis == 0:
+        lo, hi = min_x - ax, max_x - 1 - ax
+    else:
+        lo, hi = min_y - ay, max_y - 1 - ay
+    return max(lo, min(hi, value))
 
 
 def _pointer_pos():
@@ -683,11 +739,16 @@ def _is_button(code):
 
 
 def _accumulate(st, ev):
-    """Fold a REL_X/REL_Y delta into the offset from the scroll origin."""
+    """Fold a REL_X/REL_Y delta into the offset from the scroll origin.
+
+    The offset is clamped to the monitor bounding box, so the ghost can
+    travel anywhere on the desktop but never leaves it - the monitor
+    walls stay, only the old square cap around the anchor is gone.
+    """
     if ev.code == e.REL_X:
-        st.dx = _clamp(st.dx + ev.value)
+        st.dx = _clamp_to_monitors(st, _clamp(st.dx + ev.value), 0)
     else:
-        st.dy = _clamp(st.dy + ev.value)
+        st.dy = _clamp_to_monitors(st, _clamp(st.dy + ev.value), 1)
 
 
 def speed_px(offset):

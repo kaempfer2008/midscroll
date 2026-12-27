@@ -117,5 +117,35 @@ class ToggleBehaviorTests(unittest.TestCase):
         self.assertIn(("write", m.e.EV_REL, m.e.REL_Y, -389), ui.events)
 
 
+    def test_accumulate_clamps_to_monitor_bounds(self):
+        m = self.midscroll
+        state = m.State(FakeUInput())
+        state.anchor = (100, 200)
+        # Desktop is 3214x1920; the ghost may travel anywhere in it, but
+        # never past the outer monitor edges.
+        with patch.object(m, "_monitor_bounds", return_value=(0, 0, 3214, 1920)):
+            m._accumulate(state, SimpleNamespace(code=m.e.REL_X, value=10000))
+            m._accumulate(state, SimpleNamespace(code=m.e.REL_Y, value=10000))
+            m._accumulate(state, SimpleNamespace(code=m.e.REL_X, value=-20000))
+            m._accumulate(state, SimpleNamespace(code=m.e.REL_Y, value=-20000))
+        self.assertEqual(state.dx, 0 - 100)          # left wall
+        self.assertEqual(state.dy, 0 - 200)          # top wall
+        # A fresh drag to the far corner clamps at the right/bottom walls.
+        state.dx = state.dy = 0.0
+        with patch.object(m, "_monitor_bounds", return_value=(0, 0, 3214, 1920)):
+            m._accumulate(state, SimpleNamespace(code=m.e.REL_X, value=10000))
+            m._accumulate(state, SimpleNamespace(code=m.e.REL_Y, value=10000))
+        self.assertEqual(state.dx, 3214 - 1 - 100)   # right wall
+        self.assertEqual(state.dy, 1920 - 1 - 200)   # bottom wall
+
+    def test_accumulate_without_bounds_keeps_square_cap_only(self):
+        m = self.midscroll
+        state = m.State(FakeUInput())
+        state.anchor = (100, 200)
+        with patch.object(m, "_monitor_bounds", return_value=None):
+            m._accumulate(state, SimpleNamespace(code=m.e.REL_X, value=5000))
+        self.assertEqual(state.dx, 5000.0)  # no wall known: only MAX_DRAG_PX
+
+
 if __name__ == "__main__":
     unittest.main()
