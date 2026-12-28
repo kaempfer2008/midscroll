@@ -388,6 +388,25 @@ def report_bounds(sock, stop):
         stop.wait(5)
 
 
+def report_anchor(sock, stop, overlay):
+    """Push the anchor position to the daemon whenever it is set.
+
+    The daemon runs as root and cannot query the pointer position
+    itself (kdotool fails without a session), so the overlay reports
+    the anchor it found for the drag clamp.
+    """
+    last = None
+    while not stop.is_set():
+        anchor = overlay.anchor if overlay is not None else None
+        if anchor is not None and anchor != last:
+            last = anchor
+            try:
+                sock.sendall(("anchor %d %d\n" % anchor).encode())
+            except OSError:
+                return
+        stop.wait(0.1)
+
+
 def report_focus(sock, stop):
     """Push focus changes to the daemon until the connection dies."""
     if not FOCUS_TOOL:
@@ -831,6 +850,9 @@ def watch_socket(overlay):
                 threading.Thread(target=report_focus, args=(s, stop),
                                  daemon=True).start()
                 threading.Thread(target=report_bounds, args=(s, stop),
+                                 daemon=True).start()
+                threading.Thread(target=report_anchor,
+                                 args=(s, stop, overlay),
                                  daemon=True).start()
                 for line in s.makefile("r"):
                     if overlay:

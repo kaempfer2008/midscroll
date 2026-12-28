@@ -147,5 +147,21 @@ class ToggleBehaviorTests(unittest.TestCase):
         self.assertEqual(state.dx, 5000.0)  # no wall known: only MAX_DRAG_PX
 
 
+    def test_accumulate_uses_reported_anchor_when_state_has_none(self):
+        m = self.midscroll
+        state = m.State(FakeUInput())
+        state.anchor = None  # kdotool failed as root
+        m._reported_anchor = (100, 200)
+        m._reported_bounds = (0, 0, 3214, 1920)
+        try:
+            m._accumulate(state, SimpleNamespace(code=m.e.REL_X, value=10000))
+            m._accumulate(state, SimpleNamespace(code=m.e.REL_Y, value=10000))
+        finally:
+            m._reported_anchor = None
+            m._reported_bounds = None
+        self.assertEqual(state.dx, 3214 - 1 - 100)
+        self.assertEqual(state.dy, 1920 - 1 - 200)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -470,6 +470,16 @@ class Notifier:
                                 and bounds[1] <= bounds[3]:
                             globals()["_reported_bounds"] = bounds
                             log.info("monitor bounds reported: %s", bounds)
+                elif text.startswith("anchor "):
+                    parts = text[len("anchor "):].split()
+                    if len(parts) == 2:
+                        try:
+                            anchor = tuple(int(p) for p in parts)
+                        except ValueError:
+                            anchor = None
+                        if anchor is not None:
+                            globals()["_reported_anchor"] = anchor
+                            log.info("anchor reported: %s", anchor)
         except (OSError, ConnectionError, ValueError):
             pass  # ValueError: line over SOCK_LIMIT, drop the peer
         finally:
@@ -609,6 +619,7 @@ def _clamp(v):
 
 
 _reported_bounds = None
+_reported_anchor = None
 
 
 def _monitor_bounds():
@@ -622,14 +633,19 @@ def _monitor_bounds():
 
 
 def _clamp_to_monitors(st, value, axis):
-    """Clamp one offset axis so anchor + offset stays on the desktop."""
-    if st.anchor is None:
+    """Clamp one offset axis so anchor + offset stays on the desktop.
+
+    The anchor comes from the state when kdotool worked, else from the
+    overlay's report (this daemon runs as root, where kdotool fails).
+    """
+    anchor = st.anchor if st.anchor is not None else _reported_anchor
+    if anchor is None:
         return value
     bounds = _monitor_bounds()
     if bounds is None:
         return value
     min_x, min_y, max_x, max_y = bounds
-    ax, ay = st.anchor
+    ax, ay = anchor
     if axis == 0:
         lo, hi = min_x - ax, max_x - 1 - ax
     else:
