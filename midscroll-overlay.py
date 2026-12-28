@@ -355,34 +355,33 @@ def active_window_class():
         return ""
 
 
-def monitor_bounds():
-    """Bounding box of all monitors, or None if the display is unknown."""
+def monitor_rects():
+    """All monitor rectangles as (x, y, width, height), or None."""
     monitors = Gdk.Display.get_default().get_monitors()
     rects = []
     for i in range(monitors.get_n_items()):
         geo = monitors.get_item(i).get_geometry()
-        rects.append((geo.x, geo.y, geo.x + geo.width, geo.y + geo.height))
-    if not rects:
-        return None
-    return (min(r[0] for r in rects), min(r[1] for r in rects),
-            max(r[2] for r in rects), max(r[3] for r in rects))
+        rects.append((geo.x, geo.y, geo.width, geo.height))
+    return rects or None
 
 
-def report_bounds(sock, stop):
-    """Push the monitor bounding box to the daemon until it dies.
+def report_rects(sock, stop):
+    """Push the monitor rectangles to the daemon until it dies.
 
     The daemon runs as root and cannot query the KDE session itself, so
-    the overlay (which can) reports the desktop bounds for the drag
-    clamp. Sent on connect and whenever the layout changes.
+    the overlay (which can) reports the layout for the drag clamp. Sent
+    on connect and whenever the layout changes.
     """
     last = None
     while not stop.is_set():
-        bounds = monitor_bounds()
-        if bounds is not None and bounds != last:
-            last = bounds
-            log.info("reporting monitor bounds: %s", bounds)
+        rects = monitor_rects()
+        if rects is not None and rects != last:
+            last = rects
+            log.info("reporting monitor rects: %s", rects)
             try:
-                sock.sendall(("bounds %d %d %d %d\n" % bounds).encode())
+                sock.sendall(
+                    ("rects " + " ".join("%d %d %d %d" % r for r in rects)
+                     + "\n").encode())
             except OSError:
                 return
         stop.wait(5)
@@ -849,7 +848,7 @@ def watch_socket(overlay):
                 s.connect(SOCK_PATH)
                 threading.Thread(target=report_focus, args=(s, stop),
                                  daemon=True).start()
-                threading.Thread(target=report_bounds, args=(s, stop),
+                threading.Thread(target=report_rects, args=(s, stop),
                                  daemon=True).start()
                 threading.Thread(target=report_anchor,
                                  args=(s, stop, overlay),

@@ -117,50 +117,68 @@ class ToggleBehaviorTests(unittest.TestCase):
         self.assertIn(("write", m.e.EV_REL, m.e.REL_Y, -389), ui.events)
 
 
-    def test_accumulate_clamps_to_monitor_bounds(self):
+    # DP-2 (portrait, 0,0 1080x1920) + DP-1 (landscape, 1080,720
+    # 2134x1200), as (x0, y0, x1, y1) with x1/y1 exclusive.
+    RECTS = [(0, 0, 1080, 1920), (1080, 720, 3214, 1920)]
+
+    def test_accumulate_clamps_to_monitor_union(self):
         m = self.midscroll
         state = m.State(FakeUInput())
         state.anchor = (100, 200)
-        # Desktop is 3214x1920; the ghost may travel anywhere in it, but
-        # never past the outer monitor edges.
-        with patch.object(m, "_monitor_bounds", return_value=(0, 0, 3214, 1920)):
+        m._reported_rects = self.RECTS
+        try:
+            # Right from the portrait monitor: y=200 is only on DP-2, so
+            # the ghost stops at DP-2's right wall, not the bounding box.
             m._accumulate(state, SimpleNamespace(code=m.e.REL_X, value=10000))
+            self.assertEqual(state.dx, 1080 - 1 - 100)
+            # Down: stops at the bottom wall.
             m._accumulate(state, SimpleNamespace(code=m.e.REL_Y, value=10000))
-            m._accumulate(state, SimpleNamespace(code=m.e.REL_X, value=-20000))
-            m._accumulate(state, SimpleNamespace(code=m.e.REL_Y, value=-20000))
-        self.assertEqual(state.dx, 0 - 100)          # left wall
-        self.assertEqual(state.dy, 0 - 200)          # top wall
-        # A fresh drag to the far corner clamps at the right/bottom walls.
-        state.dx = state.dy = 0.0
-        with patch.object(m, "_monitor_bounds", return_value=(0, 0, 3214, 1920)):
+            self.assertEqual(state.dy, 1920 - 1 - 200)
+            # From the landscape monitor, up: stops at DP-1's top wall
+            # (the notch above it is not part of any monitor).
+            state.anchor = (2000, 1000)
+            state.dx = state.dy = 0.0
+            m._accumulate(state, SimpleNamespace(code=m.e.REL_Y, value=-10000))
+            self.assertEqual(state.dy, 720 - 1000)
+            # Right: stops at DP-1's right wall.
             m._accumulate(state, SimpleNamespace(code=m.e.REL_X, value=10000))
-            m._accumulate(state, SimpleNamespace(code=m.e.REL_Y, value=10000))
-        self.assertEqual(state.dx, 3214 - 1 - 100)   # right wall
-        self.assertEqual(state.dy, 1920 - 1 - 200)   # bottom wall
+            self.assertEqual(state.dx, 3214 - 1 - 2000)
+        finally:
+            m._reported_rects = None
 
-    def test_accumulate_without_bounds_keeps_square_cap_only(self):
+    def test_accumulate_crosses_where_monitors_touch(self):
         m = self.midscroll
         state = m.State(FakeUInput())
-        state.anchor = (100, 200)
-        with patch.object(m, "_monitor_bounds", return_value=None):
-            m._accumulate(state, SimpleNamespace(code=m.e.REL_X, value=5000))
-        self.assertEqual(state.dx, 5000.0)  # no wall known: only MAX_DRAG_PX
-
+        state.anchor = (1000, 1000)  # on DP-2, near the shared edge
+        m._reported_rects = self.RECTS
+        try:
+            m._accumulate(state, SimpleNamespace(code=m.e.REL_X, value=500))
+        finally:
+            m._reported_rects = None
+        # x=1500 is on DP-1 (y=1000 is in both monitors' y ranges), so
+        # the ghost crosses the shared edge freely.
+        self.assertEqual(state.dx, 500)
 
     def test_accumulate_uses_reported_anchor_when_state_has_none(self):
         m = self.midscroll
         state = m.State(FakeUInput())
         state.anchor = None  # kdotool failed as root
         m._reported_anchor = (100, 200)
-        m._reported_bounds = (0, 0, 3214, 1920)
+        m._reported_rects = self.RECTS
         try:
             m._accumulate(state, SimpleNamespace(code=m.e.REL_X, value=10000))
-            m._accumulate(state, SimpleNamespace(code=m.e.REL_Y, value=10000))
         finally:
             m._reported_anchor = None
-            m._reported_bounds = None
-        self.assertEqual(state.dx, 3214 - 1 - 100)
-        self.assertEqual(state.dy, 1920 - 1 - 200)
+            m._reported_rects = None
+        self.assertEqual(state.dx, 1080 - 1 - 100)
+
+    def test_accumulate_without_rects_keeps_square_cap_only(self):
+        m = self.midscroll
+        state = m.State(FakeUInput())
+        state.anchor = (100, 200)
+        m._reported_rects = None
+        m._accumulate(state, SimpleNamespace(code=m.e.REL_X, value=5000))
+        self.assertEqual(state.dx, 5000.0)  # no layout known: only MAX_DRAG_PX
 
 
 if __name__ == "__main__":

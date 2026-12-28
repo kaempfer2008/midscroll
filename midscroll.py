@@ -459,17 +459,22 @@ class Notifier:
                 text = line.decode("utf-8", "replace").strip()
                 if text.startswith("focus "):
                     self.focus.update(client, text[len("focus "):])
-                elif text.startswith("bounds "):
-                    parts = text[len("bounds "):].split()
-                    if len(parts) == 4:
+                elif text.startswith("rects "):
+                    parts = text[len("rects "):].split()
+                    if len(parts) >= 4 and len(parts) % 4 == 0:
                         try:
-                            bounds = tuple(int(p) for p in parts)
+                            nums = [int(p) for p in parts]
                         except ValueError:
-                            bounds = None
-                        if bounds is not None and bounds[0] <= bounds[2] \
-                                and bounds[1] <= bounds[3]:
-                            globals()["_reported_bounds"] = bounds
-                            log.info("monitor bounds reported: %s", bounds)
+                            nums = None
+                        if nums is not None:
+                            rects = [(nums[i], nums[i + 1],
+                                      nums[i] + nums[i + 2],
+                                      nums[i + 1] + nums[i + 3])
+                                     for i in range(0, len(nums), 4)]
+                            if rects and all(r[0] <= r[2] and r[1] <= r[3]
+                                             for r in rects):
+                                globals()["_reported_rects"] = rects
+                                log.info("monitor rects reported: %s", rects)
                 elif text.startswith("anchor "):
                     parts = text[len("anchor "):].split()
                     if len(parts) == 2:
@@ -618,39 +623,62 @@ def _clamp(v):
     return math.copysign(min(abs(v), MAX_DRAG_PX), v)
 
 
-_reported_bounds = None
+_reported_rects = None
 _reported_anchor = None
 
 
-def _monitor_bounds():
-    """Bounding box (min_x, min_y, max_x, max_y) of all enabled monitors.
+def _monitor_rects():
+    """Monitor rectangles as (x0, y0, x1, y1), or None until reported.
 
     Reported by the overlay (it runs as the user and can query Gdk);
     this daemon runs as root and cannot reach the KDE session, so it
-    never queries the geometry itself. None until the first report.
+    never queries the geometry itself.
     """
-    return _reported_bounds
+    return _reported_rects
 
 
-def _clamp_to_monitors(st, value, axis):
-    """Clamp one offset axis so anchor + offset stays on the desktop.
+def _clamp_axis(value, rects, axis):
+    """Clamp value to the union of rects' ranges along axis (0=x, 1=y).
 
-    The anchor comes from the state when kdotool worked, else from the
-    overlay's report (this daemon runs as root, where kdotool fails).
+    Returns value unchanged when it lies in some rect's range, else the
+    nearest range edge. Rects are (x0, y0, x1, y1) with x1/y1 exclusive.
+    """
+    lo_i, hi_i = axis, axis + 2
+    best = None
+    best_d = None
+    for r in rects:
+        lo, hi = r[lo_i], r[hi_i] - 1
+        if lo <= value <= hi:
+            return value
+        d = lo - value if value < lo else value - hi
+        if best_d is None or d < best_d:
+            best, best_d = (lo if value < lo else hi), d
+    return best
+
+
+def _clamp_ghost_to_monitors(st, axis):
+    """Clamp the ghost's `axis` coordinate to the monitors holding the other.
+
+    Only the rects whose other coordinate contains the ghost's current
+    position count, so the ghost stops at the wall of the monitor it is
+    on instead of jumping to a closer point on another monitor - and
+    crosses freely where monitors touch.
     """
     anchor = st.anchor if st.anchor is not None else _reported_anchor
     if anchor is None:
-        return value
-    bounds = _monitor_bounds()
-    if bounds is None:
-        return value
-    min_x, min_y, max_x, max_y = bounds
-    ax, ay = anchor
+        return
+    rects = _monitor_rects()
+    if not rects:
+        return
+    gx, gy = anchor[0] + st.dx, anchor[1] + st.dy
     if axis == 0:
-        lo, hi = min_x - ax, max_x - 1 - ax
+        others = [r for r in rects if r[1] <= gy < r[3]]
+        if others:
+            st.dx = _clamp_axis(gx, others, 0) - anchor[0]
     else:
-        lo, hi = min_y - ay, max_y - 1 - ay
-    return max(lo, min(hi, value))
+        others = [r for r in rects if r[0] <= gx < r[2]]
+        if others:
+            st.dy = _clamp_axis(gy, others, 1) - anchor[1]
 
 
 def _pointer_pos():
@@ -741,14 +769,17 @@ def _is_button(code):
 def _accumulate(st, ev):
     """Fold a REL_X/REL_Y delta into the offset from the scroll origin.
 
-    The offset is clamped to the monitor bounding box, so the ghost can
-    travel anywhere on the desktop but never leaves it - the monitor
-    walls stay, only the old square cap around the anchor is gone.
+    The resulting ghost position is clamped to the union of the
+    monitors, so the ghost can travel anywhere on the desktop but
+    never leaves it - every monitor wall holds, except where
+    monitors touch each other.
     """
     if ev.code == e.REL_X:
-        st.dx = _clamp_to_monitors(st, _clamp(st.dx + ev.value), 0)
+        st.dx = _clamp(st.dx + ev.value)
+        _clamp_ghost_to_monitors(st, 0)
     else:
-        st.dy = _clamp_to_monitors(st, _clamp(st.dy + ev.value), 1)
+        st.dy = _clamp(st.dy + ev.value)
+        _clamp_ghost_to_monitors(st, 1)
 
 
 def speed_px(offset):
