@@ -380,6 +380,7 @@ def report_bounds(sock, stop):
         bounds = monitor_bounds()
         if bounds is not None and bounds != last:
             last = bounds
+            log.info("reporting monitor bounds: %s", bounds)
             try:
                 sock.sendall(("bounds %d %d %d %d\n" % bounds).encode())
             except OSError:

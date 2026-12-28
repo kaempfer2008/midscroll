@@ -469,6 +469,7 @@ class Notifier:
                         if bounds is not None and bounds[0] <= bounds[2] \
                                 and bounds[1] <= bounds[3]:
                             globals()["_reported_bounds"] = bounds
+                            log.info("monitor bounds reported: %s", bounds)
         except (OSError, ConnectionError, ValueError):
             pass  # ValueError: line over SOCK_LIMIT, drop the peer
         finally:
